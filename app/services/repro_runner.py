@@ -4,10 +4,10 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from app.config import Settings
 from app.core.types import PatchCandidate, ReproductionResult, ValidationReport
@@ -59,8 +59,11 @@ class ReproRunner:
         exit_code = 0
         runner_mode = "docker" if self.prefer_docker else "local"
 
-        with tempfile.TemporaryDirectory(prefix="autonomous-ci-") as temp_dir:
-            workspace = Path(temp_dir) / "repo"
+        workspace_root = Path(".runner_workspaces")
+        workspace_root.mkdir(parents=True, exist_ok=True)
+        workspace = workspace_root / f"autonomous-ci-{uuid4().hex}"
+        workspace.mkdir(parents=True, exist_ok=False)
+        try:
             shutil.copytree(repo_path, workspace, dirs_exist_ok=True)
             self._apply_patch(workspace, patch)
 
@@ -80,6 +83,8 @@ class ReproRunner:
                 tests_passed = exit_code == 0
             elif len(commands) > 1 and exit_code == 0:
                 tests_passed = True
+        finally:
+            shutil.rmtree(workspace, ignore_errors=True)
 
         duration = time.perf_counter() - started
         return ValidationReport(
@@ -140,8 +145,11 @@ class ReproRunner:
     def _run_local(self, repo_path: Path, command: str, env: dict[str, str]) -> dict[str, Any]:
         merged_env = os.environ.copy()
         merged_env.update(env)
+        normalized_command = command
+        if command.startswith("python "):
+            normalized_command = command.replace("python", f'"{self.python_bin}"', 1)
         completed = subprocess.run(
-            command,
+            normalized_command,
             cwd=repo_path,
             env=merged_env,
             capture_output=True,

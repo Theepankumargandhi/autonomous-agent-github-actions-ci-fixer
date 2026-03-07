@@ -1,0 +1,20 @@
+{
+  "action": "completed",
+  "repository": {
+    "full_name": "demo/calculator",
+    "local_path": "/service/demo/buggy_repo"
+  },
+  "workflow_run": {
+    "id": 101,
+    "name": "CI",
+    "conclusion": "failure",
+    "head_branch": "main",
+    "head_sha": "abc123",
+    "mock_logs": "=================================== FAILURES ===================================\n___________________________________ test_add ___________________________________\n\n    def test_add():\n>       assert add(2, 3) == 5\nE       assert -1 == 5\nE        +  where -1 = add(2, 3)\n\ntests/test_calculator.py:5: AssertionError\nFAILED tests/test_calculator.py::test_add - assert -1 == 5\n"
+  },
+  "ci_context": {
+    "repro_commands": ["python -m pytest -q"],
+    "validation_commands": ["internal:lint", "python -m pytest -q"],
+    "base_branch": "main"
+  }
+}

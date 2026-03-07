@@ -14,7 +14,7 @@ from app.api.schemas import GitHubWorkflowRunEvent, RunAcceptedResponse
 from app.config import get_settings
 from app.db.models import Base
 from app.db.repository import RunRepository
-from app.db.session import SessionLocal, engine
+from app.db import session as db_session
 from app.graph.workflow import WorkflowContext, WorkflowOrchestrator
 from app.metrics.metrics import MetricsService
 from app.services.failure_classifier import FailureClassifier
@@ -22,16 +22,15 @@ from app.services.github_client import build_github_client
 from app.services.patch_engine import PatchEngine
 from app.services.repro_runner import ReproRunner
 
-settings = get_settings()
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    Base.metadata.create_all(bind=db_session.engine)
     yield
 
 
 def create_app() -> FastAPI:
+    settings = get_settings()
+    db_session.configure_session(settings.database_url)
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
     metrics = MetricsService()
@@ -41,7 +40,7 @@ def create_app() -> FastAPI:
         prefer_docker=os.environ.get("AUTONOMOUS_CI_LOCAL_RUNNER", "false").lower() != "true",
     )
     context = WorkflowContext(
-        session_factory=SessionLocal,
+        session_factory=db_session.SessionLocal,
         settings=settings,
         metrics=metrics,
         github_client=github_client,
@@ -61,7 +60,7 @@ def create_app() -> FastAPI:
         x_hub_signature_256: str | None = Header(default=None),
     ) -> RunAcceptedResponse:
         payload_bytes = await request.body()
-        _verify_signature(payload_bytes, x_hub_signature_256)
+        _verify_signature(payload_bytes, x_hub_signature_256, settings)
         payload = json.loads(payload_bytes)
         event = GitHubWorkflowRunEvent.model_validate(payload)
 
@@ -94,7 +93,7 @@ def create_app() -> FastAPI:
 
     @app.get("/runs/{run_id}")
     def get_run(run_id: str) -> JSONResponse:
-        with SessionLocal() as db:
+        with db_session.SessionLocal() as db:
             repository = RunRepository(db)
             run = repository.get_run(run_id)
             if run is None:
@@ -103,7 +102,7 @@ def create_app() -> FastAPI:
 
     @app.get("/metrics")
     def metrics_endpoint() -> Response:
-        with SessionLocal() as db:
+        with db_session.SessionLocal() as db:
             metrics.refresh_from_db(db)
         body, content_type = metrics.render_latest()
         return Response(content=body, media_type=content_type)
@@ -114,14 +113,14 @@ def create_app() -> FastAPI:
 
     @app.get("/readyz")
     def readyz() -> dict[str, str]:
-        with SessionLocal() as db:
+        with db_session.SessionLocal() as db:
             db.execute(text("SELECT 1"))
         return {"status": "ready"}
 
     return app
 
 
-def _verify_signature(payload: bytes, signature_header: str | None) -> None:
+def _verify_signature(payload: bytes, signature_header: str | None, settings) -> None:
     if not settings.github_webhook_secret:
         return
     if not signature_header:

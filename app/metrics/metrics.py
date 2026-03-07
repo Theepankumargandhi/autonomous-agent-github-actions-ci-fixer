@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -9,41 +9,62 @@ from app.db.models import CiRun, PrEvent, ValidationResult
 
 class MetricsService:
     def __init__(self) -> None:
+        self.registry = CollectorRegistry()
         self.runs_total = Counter(
-            "autonomous_ci_runs_total", "Total GitHub Actions failure runs processed."
+            "autonomous_ci_runs_total",
+            "Total GitHub Actions failure runs processed.",
+            registry=self.registry,
         )
         self.retry_total = Counter(
-            "autonomous_ci_retry_total", "Total patch retries requested by the workflow."
+            "autonomous_ci_retry_total",
+            "Total patch retries requested by the workflow.",
+            registry=self.registry,
         )
         self.escalation_total = Counter(
-            "autonomous_ci_escalation_total", "Total escalations raised to humans."
+            "autonomous_ci_escalation_total",
+            "Total escalations raised to humans.",
+            registry=self.registry,
         )
-        self.pr_total = Counter("autonomous_ci_pr_total", "Total pull requests opened by the agent.")
+        self.pr_total = Counter(
+            "autonomous_ci_pr_total",
+            "Total pull requests opened by the agent.",
+            registry=self.registry,
+        )
         self.bad_pr_total = Counter(
-            "autonomous_ci_bad_pr_total", "Total pull requests later marked as bad."
+            "autonomous_ci_bad_pr_total",
+            "Total pull requests later marked as bad.",
+            registry=self.registry,
         )
         self.validation_duration = Histogram(
             "autonomous_ci_validation_duration_seconds",
             "Validation pipeline duration in seconds.",
             buckets=(0.1, 0.5, 1, 2, 5, 10, 30, 60, 120),
+            registry=self.registry,
         )
         self.auto_fix_success_rate = Gauge(
-            "autonomous_ci_auto_fix_success_rate", "Fraction of runs ending in a successful PR."
+            "autonomous_ci_auto_fix_success_rate",
+            "Fraction of runs ending in a successful PR.",
+            registry=self.registry,
         )
         self.first_patch_pass_rate = Gauge(
             "autonomous_ci_first_patch_pass_rate",
             "Fraction of runs whose first validation passed lint and tests.",
+            registry=self.registry,
         )
         self.mean_time_to_recovery_minutes = Gauge(
             "autonomous_ci_mean_time_to_recovery_minutes",
             "Average minutes from run ingest to successful PR.",
+            registry=self.registry,
         )
         self.escalation_rate = Gauge(
-            "autonomous_ci_escalation_rate", "Fraction of runs escalated to a human."
+            "autonomous_ci_escalation_rate",
+            "Fraction of runs escalated to a human.",
+            registry=self.registry,
         )
         self.false_positive_pr_rate = Gauge(
             "autonomous_ci_false_positive_pr_rate",
             "Fraction of PRs marked as false positives or bad fixes.",
+            registry=self.registry,
         )
 
     def record_run_started(self) -> None:
@@ -110,4 +131,4 @@ class MetricsService:
         self.false_positive_pr_rate.set(bad_prs / total_prs if total_prs else 0.0)
 
     def render_latest(self) -> tuple[bytes, str]:
-        return generate_latest(), CONTENT_TYPE_LATEST
+        return generate_latest(self.registry), CONTENT_TYPE_LATEST
