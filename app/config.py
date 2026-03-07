@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseSettings, Field, validator
 
 
 class Settings(BaseSettings):
@@ -40,29 +39,26 @@ class Settings(BaseSettings):
             "terraform.tfvars",
         ]
     )
-    default_repro_commands: list[str] = Field(default_factory=lambda: ["pytest -q"])
+    default_repro_commands: list[str] = Field(default_factory=lambda: ["python -m pytest -q"])
     default_validation_commands: list[str] = Field(
-        default_factory=lambda: ["ruff check .", "pytest -q"]
+        default_factory=lambda: ["internal:lint", "python -m pytest -q"]
     )
     sync_webhook_processing: bool = True
     mock_github_mode: bool = True
 
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        case_sensitive=False,
-        extra="ignore",
-    )
+    class Config:
+        env_file = ".env"
+        env_file_encoding = "utf-8"
+        case_sensitive = False
+        extra = "ignore"
 
-    @field_validator("allowlisted_paths", "blocked_path_fragments", mode="before")
-    @classmethod
+    @validator("allowlisted_paths", "blocked_path_fragments", pre=True)
     def split_csv_fields(cls, value: object) -> object:
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
 
-    @field_validator("default_repro_commands", "default_validation_commands", mode="before")
-    @classmethod
+    @validator("default_repro_commands", "default_validation_commands", pre=True)
     def split_command_fields(cls, value: object) -> object:
         if isinstance(value, str):
             return [item.strip() for item in value.split(";") if item.strip()]
