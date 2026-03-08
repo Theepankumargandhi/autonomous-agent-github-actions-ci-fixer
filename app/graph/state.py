@@ -11,6 +11,10 @@ class WorkflowState(TypedDict, total=False):
     status: str
     repository_full_name: str
     repo_path: str | None
+    workspace_root: str | None
+    workspace_mode: str | None
+    workspace_error: str | None
+    resolved_ci_context: dict[str, Any]
     workflow_run_id: str
     head_sha: str | None
     branch: str | None

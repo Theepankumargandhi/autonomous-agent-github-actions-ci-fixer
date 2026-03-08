@@ -23,6 +23,14 @@ def create_buggy_repo(root: Path) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True)
+def isolate_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("PATCH_GENERATION_MODE", raising=False)
+
+
 @pytest.fixture
 def temp_workspace() -> Path:
     runtime_root = Path("tests_runtime")
@@ -42,10 +50,21 @@ def broken_repo(temp_workspace: Path) -> Path:
 
 @pytest.fixture
 def test_app(temp_workspace: Path, monkeypatch: pytest.MonkeyPatch):
+    return _build_test_app(temp_workspace, monkeypatch, webhook_secret="")
+
+
+@pytest.fixture
+def signed_test_app(temp_workspace: Path, monkeypatch: pytest.MonkeyPatch):
+    return _build_test_app(temp_workspace, monkeypatch, webhook_secret="testsecret123")
+
+
+def _build_test_app(temp_workspace: Path, monkeypatch: pytest.MonkeyPatch, webhook_secret: str):
     db_path = temp_workspace / "autonomous_ci_fixer_test.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path.as_posix()}")
     monkeypatch.setenv("MOCK_GITHUB_MODE", "true")
     monkeypatch.setenv("AUTONOMOUS_CI_LOCAL_RUNNER", "true")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", webhook_secret)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
     import app.config as config_module
     import app.db.models as models_module

@@ -20,20 +20,22 @@ class ReproRunner:
         self.python_bin = python_bin or sys.executable
 
     def reproduce(
-        self, repo_path: str, commands: list[str], env: dict[str, str] | None = None
+        self,
+        repo_path: str,
+        commands: list[str],
+        env: dict[str, str] | None = None,
+        setup_commands: list[str] | None = None,
     ) -> ReproductionResult:
         started = time.perf_counter()
-        output_lines = []
-        exit_code = 0
-        runner_mode = "docker" if self.prefer_docker else "local"
-
-        for command in commands:
-            completed = self._execute(Path(repo_path), command, env or {})
-            output_lines.append(f"$ {command}\n{completed['output']}")
-            exit_code = completed["exit_code"]
-            runner_mode = completed["runner_mode"]
-            if exit_code != 0:
-                break
+        completed_steps = self._execute_sequence(
+            Path(repo_path),
+            setup_commands or [],
+            commands,
+            env or {},
+        )
+        output_lines = [f"$ {step['command']}\n{step['output']}" for step in completed_steps]
+        exit_code = completed_steps[-1]["exit_code"] if completed_steps else 0
+        runner_mode = completed_steps[-1]["runner_mode"] if completed_steps else "unknown"
 
         duration = time.perf_counter() - started
         return ReproductionResult(
@@ -51,6 +53,7 @@ class ReproRunner:
         commands: list[str],
         patch: PatchCandidate,
         env: dict[str, str] | None = None,
+        setup_commands: list[str] | None = None,
     ) -> ValidationReport:
         started = time.perf_counter()
         lint_passed = False
@@ -67,17 +70,23 @@ class ReproRunner:
             shutil.copytree(repo_path, workspace, dirs_exist_ok=True)
             self._apply_patch(workspace, patch)
 
-            for index, command in enumerate(commands):
-                completed = self._execute(workspace, command, env or {})
-                output_lines.append(f"$ {command}\n{completed['output']}")
-                exit_code = completed["exit_code"]
-                runner_mode = completed["runner_mode"]
-                if index == 0:
-                    lint_passed = exit_code == 0
-                elif index == 1:
-                    tests_passed = exit_code == 0
-                if exit_code != 0:
-                    break
+            validation_steps = self._execute_sequence(
+                workspace,
+                setup_commands or [],
+                commands,
+                env or {},
+            )
+            output_lines.extend(f"$ {step['command']}\n{step['output']}" for step in validation_steps)
+            exit_code = validation_steps[-1]["exit_code"] if validation_steps else 0
+            runner_mode = validation_steps[-1]["runner_mode"] if validation_steps else "unknown"
+
+            completed_validation_steps = [
+                step for step in validation_steps if step.get("phase") == "command"
+            ]
+            if completed_validation_steps:
+                lint_passed = completed_validation_steps[0]["exit_code"] == 0
+            if len(completed_validation_steps) > 1:
+                tests_passed = completed_validation_steps[1]["exit_code"] == 0
 
             if len(commands) == 1:
                 tests_passed = exit_code == 0
@@ -116,6 +125,147 @@ class ReproRunner:
                 return local
 
         return self._run_local(repo_path, command, env)
+
+    def _execute_sequence(
+        self,
+        repo_path: Path,
+        setup_commands: list[str],
+        commands: list[str],
+        env: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        command_plan = [("command", command) for command in commands]
+        local_plan = [("setup", command) for command in setup_commands] + command_plan
+        if not local_plan:
+            return []
+        if not self.prefer_docker:
+            return self._execute_sequence_local(repo_path, local_plan, env)
+        try:
+            return self._execute_sequence_docker(repo_path, setup_commands, command_plan, env)
+        except Exception as exc:
+            local_steps = self._execute_sequence_local(repo_path, local_plan, env)
+            if local_steps:
+                local_steps[0]["output"] = f"Docker runner fallback: {exc}\n{local_steps[0]['output']}"
+            return local_steps
+
+    def _execute_sequence_local(
+        self,
+        repo_path: Path,
+        plan: list[tuple[str, str]],
+        env: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        steps: list[dict[str, Any]] = []
+        for phase, command in plan:
+            completed = self._execute(repo_path, command, env)
+            steps.append({**completed, "command": command, "phase": phase})
+            if completed["exit_code"] != 0:
+                break
+        return steps
+
+    def _execute_sequence_docker(
+        self,
+        repo_path: Path,
+        setup_commands: list[str],
+        plan: list[tuple[str, str]],
+        env: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        steps: list[dict[str, Any]] = []
+        shell_block: list[tuple[str, str]] = []
+
+        for phase, command in plan:
+            if command == "internal:lint":
+                if shell_block:
+                    block = [("setup", setup_command) for setup_command in setup_commands] + shell_block
+                    steps.extend(self._run_docker_block(repo_path, block, env))
+                    if steps and steps[-1]["exit_code"] != 0:
+                        return steps
+                    shell_block = []
+                completed = self._run_internal_lint(repo_path)
+                steps.append({**completed, "command": command, "phase": phase})
+                if completed["exit_code"] != 0:
+                    return steps
+            else:
+                shell_block.append((phase, command))
+
+        if shell_block:
+            block = [("setup", setup_command) for setup_command in setup_commands] + shell_block
+            steps.extend(self._run_docker_block(repo_path, block, env))
+        return steps
+
+    def _run_docker_block(
+        self,
+        repo_path: Path,
+        commands: list[tuple[str, str]],
+        env: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        rendered_commands = []
+        for _, command in commands:
+            escaped = command.replace("'", "'\"'\"'")
+            rendered_commands.append(f"printf '$ {escaped}\\n'")
+            rendered_commands.append(command)
+        script = "set -e\n" + "\n".join(rendered_commands)
+
+        docker_command = [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{repo_path}:/workspace",
+            "-w",
+            "/workspace",
+        ]
+        for key, value in env.items():
+            docker_command.extend(["-e", f"{key}={value}"])
+        docker_command.extend([self.settings.runner_image, "sh", "-lc", script])
+        completed = subprocess.run(
+            docker_command,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        output = f"{completed.stdout}{completed.stderr}"
+        step_outputs = self._split_block_output(output, [command for _, command in commands])
+        results: list[dict[str, Any]] = []
+        for index, (phase, command) in enumerate(commands):
+            step_exit_code = 0
+            if completed.returncode != 0 and index == len(step_outputs) - 1:
+                step_exit_code = completed.returncode
+            results.append(
+                {
+                    "command": command,
+                    "phase": phase,
+                    "exit_code": step_exit_code,
+                    "output": step_outputs[index],
+                    "runner_mode": "docker",
+                }
+            )
+            if step_exit_code != 0:
+                break
+        return results
+
+    @staticmethod
+    def _split_block_output(output: str, commands: list[str]) -> list[str]:
+        if not commands:
+            return []
+        markers = [f"$ {command}" for command in commands]
+        positions: list[int] = []
+        cursor = 0
+        for marker in markers:
+            position = output.find(marker, cursor)
+            if position == -1:
+                break
+            positions.append(position)
+            cursor = position + len(marker)
+
+        if len(positions) != len(commands):
+            return [output if index == len(commands) - 1 else "" for index in range(len(commands))]
+
+        chunks: list[str] = []
+        for index, marker in enumerate(markers):
+            start = positions[index] + len(marker)
+            end = positions[index + 1] if index + 1 < len(positions) else len(output)
+            chunks.append(output[start:end].strip())
+        return chunks
 
     def _run_docker(self, repo_path: Path, command: str, env: dict[str, str]) -> dict[str, Any]:
         docker_command = [

@@ -17,6 +17,22 @@ class RunRepository:
     def __init__(self, db: Session):
         self.db = db
 
+    def list_runs(self, limit: int = 20, offset: int = 0) -> list[CiRun]:
+        statement = (
+            select(CiRun)
+            .order_by(CiRun.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+            .options(
+                selectinload(CiRun.failures),
+                selectinload(CiRun.patch_attempts),
+                selectinload(CiRun.validation_results),
+                selectinload(CiRun.pr_events),
+                selectinload(CiRun.escalations),
+            )
+        )
+        return list(self.db.scalars(statement).all())
+
     def create_run(self, source_event: dict[str, Any], max_retries: int) -> CiRun:
         workflow_run = source_event.get("workflow_run", {})
         repository = source_event.get("repository", {})
@@ -277,6 +293,31 @@ class RunRepository:
                 }
                 for escalation in sorted(run.escalations, key=lambda item: item.created_at)
             ],
+            "created_at": run.created_at.isoformat(),
+            "updated_at": run.updated_at.isoformat(),
+            "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+        }
+
+    def serialize_run_summary(self, run: CiRun) -> dict[str, Any]:
+        latest_failure = (
+            sorted(run.failures, key=lambda item: item.created_at)[-1] if run.failures else None
+        )
+        return {
+            "id": run.id,
+            "repository_full_name": run.repository_full_name,
+            "workflow_run_id": run.workflow_run_id,
+            "status": run.status,
+            "retry_count": run.retry_count,
+            "max_retries": run.max_retries,
+            "confidence": run.confidence,
+            "terminal_reason": run.terminal_reason,
+            "branch": run.branch,
+            "head_sha": run.head_sha,
+            "failure_class": latest_failure.failure_class if latest_failure else None,
+            "patch_attempt_count": len(run.patch_attempts),
+            "validation_count": len(run.validation_results),
+            "pr_count": len(run.pr_events),
+            "escalation_count": len(run.escalations),
             "created_at": run.created_at.isoformat(),
             "updated_at": run.updated_at.isoformat(),
             "completed_at": run.completed_at.isoformat() if run.completed_at else None,

@@ -5,12 +5,14 @@ from pathlib import Path
 
 from app.config import Settings
 from app.core.types import DiagnosisResult, FailureAnalysis, PatchCandidate, PatchEdit
+from app.services.openai_patch_client import OpenAIPatchClient
 
 
 class PatchEngine:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, openai_client: OpenAIPatchClient | None = None):
         self.settings = settings
-        self.model_name = "heuristic-llm-v1"
+        self.heuristic_model_name = "heuristic-llm-v1"
+        self.openai_client = openai_client or OpenAIPatchClient(settings)
 
     def generate_patch(
         self,
@@ -20,22 +22,73 @@ class PatchEngine:
         logs: str,
     ) -> PatchCandidate:
         try:
-            candidate = self._draft(repo_path, failure_analysis, diagnosis, logs)
-            self._enforce_guardrails(candidate)
-            candidate.is_safe = True
-            return candidate
+            candidate = self._draft_candidate(repo_path, failure_analysis, diagnosis, logs)
+            return self._finalize_candidate(candidate)
         except Exception as exc:
             return PatchCandidate(
                 diff="",
                 rationale=f"Patch generation blocked: {exc}",
                 confidence=0.0,
-                model_name=self.model_name,
+                model_name=self._failure_model_name(),
                 edits=[],
                 is_safe=False,
-                metadata={"error": str(exc)},
+                metadata={
+                    "error": str(exc),
+                    "generation_mode": self.settings.patch_generation_mode,
+                },
             )
 
-    def _draft(
+    def _draft_candidate(
+        self,
+        repo_path: str,
+        failure_analysis: FailureAnalysis,
+        diagnosis: DiagnosisResult,
+        logs: str,
+    ) -> PatchCandidate:
+        mode = self.settings.patch_generation_mode
+        if mode == "heuristic":
+            return self._draft_with_heuristics(repo_path, failure_analysis, diagnosis, logs)
+        if mode == "openai":
+            return self._draft_with_openai(repo_path, failure_analysis, diagnosis, logs)
+        if mode == "openai_with_fallback":
+            return self._draft_with_openai_fallback(repo_path, failure_analysis, diagnosis, logs)
+        raise ValueError(f"Unsupported patch generation mode: {mode}")
+
+    def _draft_with_openai(
+        self,
+        repo_path: str,
+        failure_analysis: FailureAnalysis,
+        diagnosis: DiagnosisResult,
+        logs: str,
+    ) -> PatchCandidate:
+        candidate = self.openai_client.generate_patch(repo_path, failure_analysis, diagnosis, logs)
+        if not candidate.model_name:
+            candidate.model_name = self.settings.openai_model
+        candidate.metadata = {
+            **candidate.metadata,
+            "generation_mode": "openai",
+        }
+        return candidate
+
+    def _draft_with_openai_fallback(
+        self,
+        repo_path: str,
+        failure_analysis: FailureAnalysis,
+        diagnosis: DiagnosisResult,
+        logs: str,
+    ) -> PatchCandidate:
+        try:
+            return self._draft_with_openai(repo_path, failure_analysis, diagnosis, logs)
+        except Exception as exc:
+            candidate = self._draft_with_heuristics(repo_path, failure_analysis, diagnosis, logs)
+            candidate.metadata = {
+                **candidate.metadata,
+                "generation_mode": "heuristic_fallback",
+                "llm_error": str(exc),
+            }
+            return candidate
+
+    def _draft_with_heuristics(
         self,
         repo_path: str,
         failure_analysis: FailureAnalysis,
@@ -49,8 +102,46 @@ class PatchEngine:
                 f"Unsupported failure class for auto patching: {failure_analysis.failure_class}"
             )
         candidate = handler(repository, failure_analysis, diagnosis, logs)
-        candidate.model_name = self.model_name
+        candidate.model_name = self.heuristic_model_name
+        candidate.metadata = {
+            **candidate.metadata,
+            "generation_mode": "heuristic",
+        }
         return candidate
+
+    def _finalize_candidate(self, candidate: PatchCandidate) -> PatchCandidate:
+        candidate.diff = candidate.diff or self._compose_diff(candidate.edits)
+        candidate.metadata = {
+            **candidate.metadata,
+            "edited_paths": [edit.path for edit in candidate.edits],
+        }
+        if not candidate.diff.strip():
+            raise ValueError("Patch candidate produced no diff.")
+        self._enforce_guardrails(candidate)
+        candidate.is_safe = True
+        return candidate
+
+    @staticmethod
+    def _compose_diff(edits: list[PatchEdit]) -> str:
+        segments = []
+        for edit in edits:
+            segment = "\n".join(
+                difflib.unified_diff(
+                    edit.original_content.splitlines(),
+                    edit.new_content.splitlines(),
+                    fromfile=edit.path,
+                    tofile=edit.path,
+                    lineterm="",
+                )
+            )
+            if segment:
+                segments.append(segment)
+        return "\n\n".join(segments)
+
+    def _failure_model_name(self) -> str:
+        if self.settings.patch_generation_mode.startswith("openai"):
+            return self.settings.openai_model
+        return self.heuristic_model_name
 
     def _handle_test_assertion_failure(
         self,
@@ -246,7 +337,7 @@ class PatchEngine:
             diff=diff,
             rationale=rationale,
             confidence=confidence,
-            model_name=self.model_name,
+            model_name=self.heuristic_model_name,
             edits=[edit],
             is_safe=False,
             metadata={"edited_paths": [relative_path]},

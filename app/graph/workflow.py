@@ -26,6 +26,8 @@ class WorkflowContext:
     failure_classifier: object
     patch_engine: object
     repro_runner: object
+    ci_context_resolver: object
+    workspace_service: object
 
 
 class WorkflowOrchestrator:
@@ -107,6 +109,12 @@ def build_workflow(context: WorkflowContext):
 def _route_after_reproduce(state: WorkflowState) -> str:
     reproduction = state.get("reproduction") or {}
     diagnosis = state.get("diagnosis") or {}
+    if state.get("workspace_error"):
+        state["escalation"] = {
+            "reason": "workspace_checkout_failed",
+            "details": state["workspace_error"],
+        }
+        return "escalate"
     if reproduction.get("reproduced"):
         return "patch"
     if diagnosis.get("confidence", 0.0) >= 0.9:
@@ -143,6 +151,7 @@ def _close_run(context: WorkflowContext):
                 raise ValueError("Run missing during close.")
             repository.close_run(run, terminal_reason)
             repository.commit()
+        context.workspace_service.cleanup_workspace(state["run_id"])
         return {
             **state,
             "status": "closed",

@@ -11,8 +11,11 @@ RUN apt-get update \
 
 COPY pyproject.toml README.md /service/
 COPY app /service/app
+COPY .streamlit /service/.streamlit
+COPY demo /service/demo
 COPY migrations /service/migrations
 COPY alembic.ini /service/alembic.ini
+COPY streamlit_app.py /service/streamlit_app.py
 
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir ".[dev]"

@@ -13,8 +13,7 @@ class DiagnoseAgent:
         self.context = context
 
     def __call__(self, state: WorkflowState) -> WorkflowState:
-        source_event = state["source_event"]
-        repo_path = source_event.get("repository", {}).get("local_path")
+        repo_path = state.get("repo_path")
         failure = FailureAnalysis.model_validate(state["failure_analysis"])
 
         diagnosis = self._diagnose(Path(repo_path) if repo_path else None, failure)

@@ -11,11 +11,12 @@ class ValidateAgent:
 
     def __call__(self, state: WorkflowState) -> WorkflowState:
         patch = PatchCandidate.model_validate(state["patch"])
-        ci_context = state["source_event"].get("ci_context", {})
+        ci_context = state.get("resolved_ci_context") or {}
         commands = ci_context.get("validation_commands") or self.context.settings.default_validation_commands
         validation = ValidationReport.model_validate(
             self.context.repro_runner.validate(
                 state["repo_path"],
+                setup_commands=ci_context.get("setup_commands") or [],
                 commands=commands,
                 patch=patch,
                 env=ci_context.get("env") or {},

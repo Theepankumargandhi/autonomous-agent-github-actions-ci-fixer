@@ -21,10 +21,13 @@ class ReproduceAgent:
                 runner_mode="none",
             )
         else:
-            ci_context = state["source_event"].get("ci_context", {})
+            ci_context = state.get("resolved_ci_context") or {}
             commands = ci_context.get("repro_commands") or self.context.settings.default_repro_commands
             reproduction = self.context.repro_runner.reproduce(
-                repo_path, commands=commands, env=ci_context.get("env") or {}
+                repo_path,
+                setup_commands=ci_context.get("setup_commands") or [],
+                commands=commands,
+                env=ci_context.get("env") or {},
             )
 
         with self.context.session_factory() as db:

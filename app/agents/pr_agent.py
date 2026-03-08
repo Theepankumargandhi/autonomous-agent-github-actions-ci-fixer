@@ -11,14 +11,17 @@ class PRAgent:
 
     def __call__(self, state: WorkflowState) -> WorkflowState:
         patch = PatchCandidate.model_validate(state["patch"])
-        branch_name = f"autofix/{state['workflow_run_id']}-{state['retry_count']}"
-        base_branch = state["source_event"].get("ci_context", {}).get("base_branch") or "main"
+        branch_name = self._build_branch_name(state)
+        ci_context = state.get("resolved_ci_context") or {}
+        base_branch = ci_context.get("base_branch") or "main"
+
+        self.context.workspace_service.apply_patch(state["repo_path"], patch)
 
         self.context.github_client.publish_patch_branch(
             state["repo_path"],
             branch_name=branch_name,
             commit_message=f"Fix CI failure for run {state['workflow_run_id']}",
-            edited_paths=[edit.path for edit in patch.edits],
+            patch=patch,
         )
         pr = PullRequestResult.model_validate(
             self.context.github_client.create_pull_request(
@@ -59,3 +62,8 @@ class PRAgent:
             "status": "pr_opened",
             "pr": pr.model_dump(),
         }
+
+    @staticmethod
+    def _build_branch_name(state: WorkflowState) -> str:
+        run_id = str(state["run_id"]).replace("-", "")[:8]
+        return f"autofix/{state['workflow_run_id']}-{state['retry_count']}-{run_id}"

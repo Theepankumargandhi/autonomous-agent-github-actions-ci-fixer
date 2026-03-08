@@ -8,13 +8,46 @@ services:
       - .env.example
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/autonomous_ci_fixer
-      MOCK_GITHUB_MODE: "true"
-      SYNC_WEBHOOK_PROCESSING: "true"
+      MOCK_GITHUB_MODE: "${MOCK_GITHUB_MODE:-true}"
+      SYNC_WEBHOOK_PROCESSING: "${SYNC_WEBHOOK_PROCESSING:-true}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      GITHUB_WEBHOOK_SECRET: "${GITHUB_WEBHOOK_SECRET:-}"
+      GIT_AUTHOR_NAME: "${GIT_AUTHOR_NAME:-Autonomous CI Failure Fixer}"
+      GIT_AUTHOR_EMAIL: "${GIT_AUTHOR_EMAIL:-autofix-bot@example.com}"
     depends_on:
       postgres:
         condition: service_healthy
     ports:
       - "8000:8000"
+    volumes:
+      - ./:/service
+
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: autonomous-ci-failure-fixer-api:latest
+    command:
+      - streamlit
+      - run
+      - streamlit_app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+    environment:
+      AUTONOMOUS_CI_API_BASE_URL: http://api:8000
+      AUTONOMOUS_CI_PROMETHEUS_URL: http://localhost:9090
+      AUTONOMOUS_CI_GRAFANA_URL: http://localhost:3000
+      AUTONOMOUS_CI_GITHUB_WEBHOOK_SECRET: "${GITHUB_WEBHOOK_SECRET:-}"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    depends_on:
+      - api
+    ports:
+      - "8501:8501"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     volumes:
       - ./:/service
 
